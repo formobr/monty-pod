@@ -292,6 +292,8 @@ def _laptop_stubs():
 
 
 def test_a_laptop_screen_is_asked_as_the_screen_of_the_laptop():
+    pytest.importorskip("cv2")  # locate_screen fits quads with cv2 itself
+    pytest.importorskip("numpy")
     grounder, segmenter, img = _laptop_stubs()
     answer = sq.locate_screen(grounder, segmenter, img, "laptop")
     assert answer.quad is not None
