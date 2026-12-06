@@ -507,6 +507,21 @@ _WHOLE_MIX_LIMIT = 0.79
 _AUDIO_PASS_WALL_S = 300
 
 
+# M8.t170: the spec's `music.gain` is the engine's bed level (brand `music.volume` x the creator's
+# off/soft/normal multiplier). The bed is loudness-normalised to `_MUSIC_LUFS` first, a target tuned at the
+# brands' bed level 0.09, so the gain applies RELATIVE to it: 0.09 (normal) keeps today's bed byte-identical,
+# 0.045 (soft) is -6 dB, as the preview plays it. Before this the gain was never read: "quieter" did nothing.
+_MUSIC_REF_GAIN = 0.09
+_MUSIC_BED_MAX = 2.0   # +6 dB ceiling on the relative boost; the premix alimiter still guards the peak
+
+
+def bed_level(gain: float | None) -> float:
+    """The bed's linear volume relative to the `_MUSIC_LUFS` target, from the spec's music.gain."""
+    if gain is None:
+        return 1.0
+    return min(round(float(gain) / _MUSIC_REF_GAIN, 4), _MUSIC_BED_MAX)
+
+
 class _AudioMix(NamedTuple):
     voice_idx: int                            # ffmpeg input index of the base (raw voice)
     bed_idx: int | None                       # music bed input index, or None (no music)
@@ -514,6 +529,7 @@ class _AudioMix(NamedTuple):
     vln: str                                  # measured two-pass loudnorm to -20 LUFS
     dur: float
     sfx: tuple[tuple[int, float, float], ...] = ()   # (sound input index, start seconds, linear gain)
+    bed_gain: float = 1.0                     # bed volume relative to the _MUSIC_LUFS target (bed_level)
 
 
 def body_duration(spec: RenderSpec) -> float:
@@ -601,7 +617,8 @@ def _audio_mix_chains(a: _AudioMix) -> list[str]:
     if a.bed_idx is not None:
         chains += [
             f"[{a.voice_idx}:a]{a.clean},{a.vln},apad=whole_dur={dur},asplit=2[vc1][vc2]",
-            f"[{a.bed_idx}:a]volume=1.0[bg0]",
+            # before the sidechain: the duck keys off the voice, so its threshold is unaffected
+            f"[{a.bed_idx}:a]volume={'1.0' if a.bed_gain == 1.0 else _num(a.bed_gain)}[bg0]",
             f"[bg0][vc2]sidechaincompress=threshold=0.06:ratio={_DUCK}:attack=20:release=500[bg]",
             "[vc1][bg]amix=inputs=2:duration=first:dropout_transition=0:normalize=0[premix]",
             f"[premix]{voice_gain},aresample=192000,alimiter=limit={_num(_PREMIX_ALIMITER_CEILING)}:"
@@ -649,7 +666,8 @@ def audio_mix_facts(a: _AudioMix | None, graph: str) -> dict:
     pads `[N:a]` survive `render_onepass.rewire` verbatim; only internal labels are suffixed).
 
     music_bed: the bed input feeds a chain of the graph. bed_lufs: the bed's normalisation TARGET
-    (`_MUSIC_LUFS`, what `_prerender_bed`'s loudnorm aims at), not a measurement — None with no bed.
+    (`_MUSIC_LUFS`, what `_prerender_bed`'s loudnorm aims at, shifted by `bed_gain`), not a measurement —
+    None with no bed.
     sfx_mixed: the SFX entries whose delayed input chain is in the graph."""
     chains = graph.split(";")
     bed = (a is not None and a.bed_idx is not None
@@ -657,7 +675,10 @@ def audio_mix_facts(a: _AudioMix | None, graph: str) -> dict:
     sfx = 0 if a is None else sum(
         1 for sidx, at, _g in a.sfx
         if any(c.startswith(f"[{sidx}:a]adelay={int(round(at * 1000))}:all=1,") for c in chains))
-    return {"music_bed": bed, "bed_lufs": _MUSIC_LUFS if bed else None, "sfx_mixed": sfx}
+    lufs = None
+    if bed:
+        lufs = _MUSIC_LUFS if a.bed_gain == 1.0 else round(_MUSIC_LUFS + 20 * math.log10(a.bed_gain), 2)
+    return {"music_bed": bed, "bed_lufs": lufs, "sfx_mixed": sfx}
 
 
 def build_filtergraph(spec: RenderSpec, gpu: bool, audio: _AudioMix | None = None,

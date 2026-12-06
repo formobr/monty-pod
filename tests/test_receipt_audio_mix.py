@@ -14,12 +14,12 @@ SHA = "0" * 64
 ENGINE_FIELDS = {"music_bed": bool, "bed_lufs": (float, type(None)), "sfx_mixed": int}
 
 
-def _spec(*, music: bool, sfx: int) -> RenderSpec:
+def _spec(*, music: bool, sfx: int, gain: float = 0.35) -> RenderSpec:
     inputs = [{"id": "base", "kind": "video", "sha256": SHA, "url": "u"}]
     overlays: dict = {}
     if music:
         inputs.append({"id": "music/bed.mp3", "kind": "audio", "sha256": SHA, "url": "u"})
-        overlays["music"] = {"track": "music/bed.mp3", "start": 0.0, "gain": 0.35}
+        overlays["music"] = {"track": "music/bed.mp3", "start": 0.0, "gain": gain}
     if sfx:
         inputs += [{"id": f"sfx/{k}.wav", "kind": "audio", "sha256": SHA, "url": "u"} for k in range(sfx)]
         overlays["sfx"] = [{"sound": f"sfx/{k}.wav", "at": 1.0 + k, "gain": 0.5} for k in range(sfx)]
@@ -57,7 +57,9 @@ def _engine_valid(row: dict) -> None:
 def test_the_receipt_says_what_audio_was_mixed(monkeypatch, tmp_path) -> None:
     row = _receipt(_spec(music=True, sfx=3), monkeypatch, tmp_path)["audio_mix"]
     _engine_valid(row)
-    assert row == {"music_bed": True, "bed_lufs": render._MUSIC_LUFS, "sfx_mixed": 3}
+    # gain 0.35 is above the 0.09 reference: the bed is boosted to the +6 dB cap, and the receipt says so
+    assert row["music_bed"] is True and row["sfx_mixed"] == 3
+    assert row["bed_lufs"] == pytest.approx(render._MUSIC_LUFS + 6.02, abs=0.01)
 
 
 @pytest.mark.parametrize("sfx", [0, 2])
