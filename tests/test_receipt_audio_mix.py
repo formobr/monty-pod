@@ -19,7 +19,7 @@ def _spec(*, music: bool, sfx: int) -> RenderSpec:
     overlays: dict = {}
     if music:
         inputs.append({"id": "music/bed.mp3", "kind": "audio", "sha256": SHA, "url": "u"})
-        overlays["music"] = {"track": "music/bed.mp3", "start": 0.0, "gain": 0.35}
+        overlays["music"] = {"track": "music/bed.mp3", "start": 0.0, "gain": 0.09}   # the brands' bed level: bed at _MUSIC_LUFS (M8.t170)
     if sfx:
         inputs += [{"id": f"sfx/{k}.wav", "kind": "audio", "sha256": SHA, "url": "u"} for k in range(sfx)]
         overlays["sfx"] = [{"sound": f"sfx/{k}.wav", "at": 1.0 + k, "gain": 0.5} for k in range(sfx)]

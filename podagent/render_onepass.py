@@ -557,7 +557,8 @@ def prepare(spec: RenderSpec, input_paths: dict, tmp: Path, gpu: bool, *,
             voice_idx=ids.index(spec.timeline.segments[0].src),
             bed_idx=len(ids) if bed is not None else None,
             clean=clean, vln=vln, dur=dur,
-            sfx=tuple((ids.index(s.sound), s.at, s.gain) for s in (sfx or [])))
+            sfx=tuple((ids.index(s.sound), s.at, s.gain) for s in (sfx or [])),
+            bed_gain=_render.bed_level(music.gain) if bed is not None and music is not None else 1.0)
     tap_md5: dict[str, Path] = {}
     receipt_out: Path | None = None
     if spec.mode == "final" and any(o.kind == "receipt" for o in spec.outputs):
