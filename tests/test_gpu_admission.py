@@ -225,6 +225,84 @@ def test_heavy_op_takes_step_slot_only_after_admission_and_emits_wire_legal_even
     assert "bind_s" in heavy[0]["timings"], heavy[0]
 
 
+# ── e2. a waiter prices the ceiling the ops AHEAD of it declared ─────────────────────────────────
+
+class _Parked(Exception):
+    pass
+
+
+def _parked_deadline_s() -> float:
+    """The deadline a default-ceiling waiter prices at entry; on_park aborts the wait, so nothing blocks."""
+    seen: list[float] = []
+
+    def _on_park(**kw) -> None:
+        seen.append(kw["deadline_s"])
+        raise _Parked
+
+    with pytest.raises(_Parked):
+        gpu_admission.reserve("cut.apply", on_park=_on_park, ceiling_s=None)
+    return seen[0]
+
+
+def test_a_waiter_behind_a_long_bake_waits_its_declared_ceiling():
+    """NEGATIVE: pricing every op ahead at the default 140 s timed out a waiter behind a healthy 403 s bake."""
+    gpu_admission._reset_for_tests()
+    gpu_admission.reserve("camera.apply", ceiling_s=403.0)   # the bake: admitted, holds the only slot
+    assert _parked_deadline_s() == 403.0
+
+
+def test_the_default_ceiling_keeps_todays_deadline():
+    """NEGATIVE: the declared-ceiling surcharge must add nothing when every op is on the default, cap included."""
+    gpu_admission._reset_for_tests()
+    gpu_admission.reserve("cut.apply", ceiling_s=None)
+    assert _parked_deadline_s() == gpu_admission.park_deadline_s(0, 1)
+    gpu_admission._reset_for_tests()
+    gpu_admission._live[object()] = 960.0
+    for _ in range(4):
+        gpu_admission._queue.append(object())
+    assert gpu_admission.park_deadline_s(4, 1) == gpu_admission.HEAVY_PARK_CEILING_S
+    assert _parked_deadline_s() == gpu_admission.HEAVY_PARK_CEILING_S
+
+
+def test_a_pack_without_bake_budget_admits_on_the_default_ceiling(monkeypatch, tmp_path: Path):
+    """NEGATIVE: a pack built before the engine's bake budget must still run camera.apply, on the default ceiling."""
+    asked: list[str] = []
+    ran: list[str] = []
+    ceilings: list[float | None] = []
+    real_admission = gpu_admission.admission
+
+    def _recording_admission(op_name, **kw):
+        ceilings.append(kw.get("ceiling_s"))
+        return real_admission(op_name, **kw)
+
+    def _handler(*, params, inputs, outputs):
+        ran.append("camera.apply")
+        outputs["dst"].write_bytes(b"cam")
+
+    def _resolve(name):
+        asked.append(name)
+        if name.endswith(":bake_budget_s"):
+            raise runner.pack.PackError("pack predates bake_budget_s")
+        return _handler
+
+    monkeypatch.setattr(runner.gpu_admission, "admission", _recording_admission)
+    monkeypatch.setattr(runner.registry, "validate_params", lambda *a, **k: None)
+    monkeypatch.setattr(runner.registry, "assert_pod_safe", lambda *a, **k: None)
+    monkeypatch.setattr(runner.pack, "resolve", _resolve)
+
+    src = tmp_path / "in.mp4"
+    src.write_bytes(b"x")
+    step = type("S", (), {
+        "id": "s1", "op": "camera.apply", "params": {}, "needs": [], "optional": False,
+        "inputs": [type("B", (), {"port": "src", "url": None, "from_step": None, "path": str(src)})()],
+        "outputs": [type("B", (), {"port": "dst", "url": None, "urls": None})()],
+    })()
+    runner._run_step(step, runner.Workspace(tmp_path / "ws"), {}, emit=lambda **payload: None)
+
+    assert any(n.endswith(":bake_budget_s") for n in asked), asked
+    assert ran == ["camera.apply"] and ceilings == [None]
+
+
 # ── f. cancellation during wait ──────────────────────────────────────────────────────────────────
 
 def test_cancellation_during_wait_leaves_queue_and_busy_consistent():

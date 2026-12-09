@@ -97,6 +97,7 @@ class GpuAdmissionTimeout(RuntimeError):
 _cond = threading.Condition()
 _queue: deque = deque()
 _live: dict[object, float] = {}   # reservation token -> MiB it holds; the ledger
+_ceiling: dict[object, float] = {}  # token (queued OR live) -> the op's own sanctioned run time, seconds
 _holders: set[int] = set()        # thread idents inside admission() (re-entrancy guard)
 _budget: float | None = None      # MiB; None until the first admission measures it (GPU_ADMISSION_WHY)
 _budget_pinned: bool = False      # True: set by _reset_for_tests(X), never re-read; False: measured by the ledger
@@ -110,6 +111,7 @@ def _reset_for_tests(budget_mib: float | None = NVENC_SESSION_MIB) -> None:
     with _cond:
         _queue.clear()
         _live.clear()
+        _ceiling.clear()
         _holders.clear()
         _budget = budget_mib
         _budget_pinned = budget_mib is not None
@@ -186,14 +188,25 @@ def park_deadline_s(ahead: int, admitted: int) -> float:
     return min(max(ahead + admitted, 1) * HEAVY_OP_CEILING_S, HEAVY_PARK_CEILING_S)
 
 
+def _extra_ceiling_s() -> float:
+    """Caller holds _cond: seconds beyond the default ceiling that every entry queued ahead and every live
+    reservation declared for itself (an op with no entry prices at the default, i.e. adds nothing)."""
+    return sum(max(0.0, _ceiling.get(t, HEAVY_OP_CEILING_S) - HEAVY_OP_CEILING_S)
+               for t in (*_queue, *_live))
+
+
 def reserve(op_name: str, need_mib: float | None =NVENC_SESSION_MIB, deadline_s: float | None = None,
-            on_park: Callable[..., None] | None = None) -> object:
+            on_park: Callable[..., None] | None = None, ceiling_s: float | None = None) -> object:
     """Park in FIFO order until this waiter leads the queue and `need_mib` fits in what the live reservations
     leave of the budget; return the token release() takes. Refuses or times out, never parks unbounded.
     `need_mib` None books the WHOLE budget, taken from the same single cached read as the refusal check.
     `deadline_s` None prices the deadline at entry (park_deadline_s); a waiter that must park first calls
-    `on_park(position=, ahead=, admitted=, budget_mib=, need_mib=, deadline_s=)` outside the lock."""
+    `on_park(position=, ahead=, admitted=, budget_mib=, need_mib=, deadline_s=)` outside the lock.
+    `ceiling_s` is this op's own sanctioned run time (None: HEAVY_OP_CEILING_S, read now); a waiter's
+    default deadline adds what every op ahead of it declared beyond the default ceiling."""
     budget = budget_mib()
+    own_ceiling = HEAVY_OP_CEILING_S if ceiling_s is None else ceiling_s
+    extra = 0.0
     need_mib = budget if need_mib is None else need_mib
     started = time.monotonic()
     with _cond:
@@ -208,9 +221,11 @@ def reserve(op_name: str, need_mib: float | None =NVENC_SESSION_MIB, deadline_s:
         ahead, admitted = len(_queue), len(_live)
         position = ahead + 1  # 1-based place in the park queue at entry
         if deadline_s is None:
-            deadline_s = park_deadline_s(ahead, admitted)
+            extra = _extra_ceiling_s()
+            deadline_s = park_deadline_s(ahead, admitted) + extra
         token = object()
         _queue.append(token)
+        _ceiling[token] = own_ceiling
         deadline = started + deadline_s
         parks = not _admissible(token, need_mib, budget)
     try:
@@ -225,7 +240,8 @@ def reserve(op_name: str, need_mib: float | None =NVENC_SESSION_MIB, deadline_s:
                         f"op {op_name!r} timed out waiting for GPU admission after {deadline_s:.1f}s "
                         f"at park position {position} (request {need_mib:.0f} MiB, "
                         f"{sum(_live.values()):.0f}/{budget:.0f} MiB reserved, {ahead} ahead + "
-                        f"{admitted} admitted at entry, waited {time.monotonic() - started:.1f}s)")
+                        f"{admitted} admitted at entry, +{extra:.1f}s priced in for declared ceilings "
+                        f"ahead, waited {time.monotonic() - started:.1f}s)")
                 _cond.wait(timeout=remaining)
             _queue.popleft()
             _live[token] = need_mib
@@ -238,6 +254,8 @@ def reserve(op_name: str, need_mib: float | None =NVENC_SESSION_MIB, deadline_s:
                 _queue.remove(token)
             except ValueError:
                 pass
+            if token not in _live:
+                _ceiling.pop(token, None)
             _cond.notify_all()
         raise
 
@@ -251,12 +269,14 @@ def release(token: object) -> None:
     """Return a reservation's memory to the budget and wake the waiters. Idempotent."""
     with _cond:
         _live.pop(token, None)
+        _ceiling.pop(token, None)
         _cond.notify_all()
 
 
 @contextmanager
 def admission(op_name: str, deadline_s: float | None = None, need_mib: float | None = None,
-              on_park: Callable[..., None] | None = None) -> Iterator[None]:
+              on_park: Callable[..., None] | None = None,
+              ceiling_s: float | None = None) -> Iterator[None]:
     """reserve() `need_mib` — the WHOLE budget when None, for a self-sizing handler — and release() it on any
     exit; heavies with explicit needs overlap while they fit (GPU_ADMISSION_WHY)."""
     me = threading.get_ident()
@@ -267,7 +287,7 @@ def admission(op_name: str, deadline_s: float | None = None, need_mib: float | N
                 f"op {op_name!r} refused GPU admission: this thread already holds it "
                 f"(queue depth {len(_queue)}, waited 0.0s)")
     refresh_budget()
-    token = reserve(op_name, need_mib, deadline_s, on_park)
+    token = reserve(op_name, need_mib, deadline_s, on_park, ceiling_s)
     with _cond:
         _holders.add(me)
     try:

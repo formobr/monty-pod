@@ -19,6 +19,7 @@ import concurrent.futures as cf
 import contextvars
 import hashlib
 import json
+import logging
 import os
 import re
 import shutil
@@ -405,6 +406,20 @@ def _reset_step_slots() -> None:
 def _null_permit():
     """The no-op arm of the heavy/light permit pair, so ONE `with` spells both paths."""
     yield
+
+
+def _bake_ceiling_s(op: Any, inputs: dict[str, Any]) -> float | None:
+    """camera.apply's own sanctioned run time, asked of the engine handler module (the ONE owner of the bake
+    budget; the pod keeps no copy of its floor). ANY failure — a pack built before the budget existed, a stub
+    that cannot take the size — is logged once and means None: admit on the default ceiling, never fail the op."""
+    try:
+        budget_fn = pack.resolve(op.handler.split(":")[0] + ":bake_budget_s")
+        return float(budget_fn(os.path.getsize(inputs["src"])))
+    except Exception as exc:  # noqa: BLE001 - a missing refinement must never fail the op
+        logging.getLogger(__name__).warning(
+            "camera.apply bake budget unavailable (%s: %s); admitting on the default heavy ceiling",
+            type(exc).__name__, exc)
+        return None
 
 
 class ChainError(RuntimeError):
@@ -1256,7 +1271,9 @@ def _run_step_inner(step: Any, ws: Workspace, produced: dict[str, dict[str, Any]
     try:
         # heavy: park holding NOTHING → admission → an ordinary step slot IN ADDITION (fixed lock order,
         # lights never take admission → no cycle); the step slot prices the running heavy's CPU/RAM
-        with (gpu_admission.admission(op.op, on_park=_on_park) if heavy else _null_permit()):
+        ceiling_s = _bake_ceiling_s(op, inputs) if heavy and op.op == "camera.apply" else None
+        with (gpu_admission.admission(op.op, on_park=_on_park, ceiling_s=ceiling_s)
+              if heavy else _null_permit()):
             if heavy:
                 # measured BEFORE the step-slot acquire, so GPU contention stays attributable
                 park_end_ns = time.monotonic_ns()
