@@ -255,7 +255,9 @@ _LIMITER_RELEASE_MS = 100
 # alimiter only sees SAMPLE peaks; the true peak between two samples is what the encoder reconstructs, so
 # the ceiling is applied 4x oversampled and brought back to the delivery rate afterwards.
 _LIMITER_OVERSAMPLE_HZ = 192000
-_MAX_DELIVERY_PASSES = 2
+# MISC-1179: prod render_final bc7e3875 still delivered +0.31 dBTP after the SECOND pass (re-aimed to -3.68) and
+# was refused; a pass is only an audio decode + limiter + aac mux (video is copied), far cheaper than failing the final.
+_MAX_DELIVERY_PASSES = 4
 _RETRY_MARGIN_DB = 0.3
 # the ceiling is the AIM of the loop; only real clipping (and an off-band level) may refuse a finished
 # render, so the ceiling..0 dBTP window ships with a note instead of blocking the user.

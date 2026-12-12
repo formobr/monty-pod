@@ -144,10 +144,24 @@ def test_a_master_that_still_clips_after_the_loop_refuses(monkeypatch, tmp_path)
     the un-normalized source) is the silent failure — the pod op must fail loud with the numbers."""
     calls: list[list[str]] = []
     clipping = {"input_i": "-14.69", "input_tp": "0.41", "input_lra": "2.9", "input_thresh": "-24.7"}
-    _stub(monkeypatch, tmp_path, calls, QUIET, ON_BAND, clipping, ON_BAND, clipping)
+    _stub(monkeypatch, tmp_path, calls, QUIET, ON_BAND, clipping, ON_BAND, clipping, ON_BAND, clipping,
+          ON_BAND, clipping)
     with pytest.raises(RuntimeError, match=r"OFF-CONTRACT.*tp=0\.41 ceil=-1\.0 clip_at=0\.0"):
         finalize.apply_loudnorm(SimpleNamespace(loudnorm=_ln()), tmp_path / "m.mp4", tmp_path / "o.mp4")
-    assert len([c for c in calls if "-vn" in c]) == 2, "one retry, then the refusal"
+    assert len([c for c in calls if "-vn" in c]) == 4, "three retries, then the refusal"
+
+
+def test_a_master_that_clips_twice_ships_on_the_third_pass(monkeypatch, tmp_path) -> None:
+    """Prod bc7e3875: +0.31 dBTP after the second pass at aim -3.68. The loop owes the master another
+    re-aim before it refuses a finished render."""
+    calls: list[list[str]] = []
+    first = {"input_i": "-14.69", "input_tp": "0.41", "input_lra": "2.9", "input_thresh": "-24.7"}
+    second = {"input_i": "-14.5", "input_tp": "0.31", "input_lra": "2.9", "input_thresh": "-24.5"}
+    clean = {"input_i": "-14.4", "input_tp": "-1.2", "input_lra": "2.9", "input_thresh": "-24.4"}
+    _stub(monkeypatch, tmp_path, calls, QUIET, ON_BAND, first, ON_BAND, second, ON_BAND, clean)
+    out = finalize.apply_loudnorm(SimpleNamespace(loudnorm=_ln()), tmp_path / "m.mp4", tmp_path / "o.mp4")
+    assert out == tmp_path / "o.mp4" and out.exists()
+    assert len([c for c in calls if "-vn" in c]) == 3
 
 
 def test_the_encode_overshoot_is_corrected_by_a_second_pass_at_a_tighter_aim(
@@ -172,7 +186,7 @@ def test_a_master_between_the_ceiling_and_zero_ships_with_its_number(monkeypatch
     clipping, and refusing a finished render over it blocks a user for nothing."""
     calls: list[list[str]] = []
     near = {"input_i": "-14.2", "input_tp": "-0.4", "input_lra": "2.9", "input_thresh": "-24.2"}
-    _stub(monkeypatch, tmp_path, calls, QUIET, ON_BAND, near, ON_BAND, near)
+    _stub(monkeypatch, tmp_path, calls, QUIET, ON_BAND, near, ON_BAND, near, ON_BAND, near, ON_BAND, near)
     out = finalize.apply_loudnorm(SimpleNamespace(loudnorm=_ln()), tmp_path / "m.mp4", tmp_path / "o.mp4")
     assert out == tmp_path / "o.mp4" and out.exists()
     assert "master delivered over ceiling by 0.60 dB (codec overshoot) — shipped" in capsys.readouterr().out
@@ -193,7 +207,7 @@ def test_a_delivered_master_over_the_bands_ceiling_refuses_as_well(monkeypatch, 
     a band checked in one direction only ships a master the box then throws back."""
     calls: list[list[str]] = []
     loud = {"input_i": "-10.4", "input_tp": "-1.2", "input_lra": "2.9", "input_thresh": "-20.4"}
-    _stub(monkeypatch, tmp_path, calls, QUIET, ON_BAND, loud, ON_BAND, loud)
+    _stub(monkeypatch, tmp_path, calls, QUIET, ON_BAND, loud, ON_BAND, loud, ON_BAND, loud, ON_BAND, loud)
     with pytest.raises(RuntimeError, match=r"OFF-CONTRACT.*lufs=-10\.4 target=-14\.0 tol=3\.0"):
         finalize.apply_loudnorm(SimpleNamespace(loudnorm=_ln()), tmp_path / "m.mp4", tmp_path / "o.mp4")
 
@@ -203,7 +217,8 @@ def test_a_refused_master_is_not_left_at_the_delivery_address(monkeypatch, tmp_p
     ship this whole verdict exists to prevent."""
     calls: list[list[str]] = []
     clipping = {"input_i": "-14.69", "input_tp": "0.41", "input_lra": "2.9", "input_thresh": "-24.7"}
-    _stub(monkeypatch, tmp_path, calls, QUIET, ON_BAND, clipping, ON_BAND, clipping)
+    _stub(monkeypatch, tmp_path, calls, QUIET, ON_BAND, clipping, ON_BAND, clipping, ON_BAND, clipping,
+          ON_BAND, clipping)
     with pytest.raises(RuntimeError):
         finalize.apply_loudnorm(SimpleNamespace(loudnorm=_ln()), tmp_path / "m.mp4", tmp_path / "o.mp4")
     assert not (tmp_path / "o.mp4").exists()
