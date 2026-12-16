@@ -2,6 +2,10 @@
 "music: soft" and the brand's music.volume did nothing in the final (prod 06.12, kuchaev.ta)."""
 from __future__ import annotations
 
+import json
+import shutil
+import subprocess
+
 import pytest
 
 from podagent import render
@@ -42,3 +46,29 @@ def test_the_receipt_reports_the_shifted_bed_target() -> None:
     a = render._AudioMix(voice_idx=0, bed_idx=1, clean="c", vln="v", dur=6.0, bed_gain=0.5)
     graph = ";".join(render._audio_mix_chains(a))
     assert render.audio_mix_facts(a, graph)["bed_lufs"] == pytest.approx(render._MUSIC_LUFS - 6.02, abs=0.01)
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None,
+                    reason="ffmpeg/ffprobe not on PATH")
+@pytest.mark.parametrize("mstart", [15.0, 19.0])
+def test_a_cover_art_track_prerenders_an_exact_audio_only_bed(monkeypatch, tmp_path, mstart) -> None:
+    """MISC-1186 (prod 2026-12-16): a track with an embedded cover picture made the bed pass loop that one
+    frame forever (300 s timeout). The bed must be audio-only and exactly `dur` long, also when mstart + dur
+    wraps past the track end (19 + 3 > 20)."""
+    monkeypatch.setattr(render, "_AUDIO_PASS_WALL_S", 30)
+    png = tmp_path / "cover.png"
+    sine = tmp_path / "sine.mp3"
+    quiet = ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error"]
+    subprocess.run([*quiet, "-f", "lavfi", "-i", "color=c=red:s=16x16", "-frames:v", "1", str(png)],
+                   check=True, timeout=30)
+    subprocess.run([*quiet, "-f", "lavfi", "-i", "sine=frequency=440:duration=20", "-i", str(png),
+                    "-map", "0", "-map", "1", "-ac", "2", "-c:v", "png", "-disposition:v", "attached_pic",
+                    str(sine)], check=True, timeout=30)
+    work = tmp_path / "work"
+    work.mkdir()
+    bed = render._prerender_bed(sine, mstart, 3.0, work)
+    probe = json.loads(subprocess.run(
+        ["ffprobe", "-v", "error", "-show_entries", "format=duration:stream=codec_type", "-of", "json",
+         str(bed)], check=True, capture_output=True, text=True, timeout=30).stdout)
+    assert float(probe["format"]["duration"]) == pytest.approx(3.0, abs=0.05)
+    assert [s["codec_type"] for s in probe["streams"]] == ["audio"]

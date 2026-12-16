@@ -584,15 +584,22 @@ def _prerender_bed(music: Path, mstart: float, dur: float, tmp: Path) -> Path:
     """Normalize the track to the `_MUSIC_LUFS` bed (-33 LUFS, origin/main's plain target — round-3 fold
     removed the round-2 offset here, since the SFX headroom gain now applies once to the finished premix,
     not to the voice before it is mixed with this bed), then loop+seek it to exactly `dur`. Order matters:
-    loudnorm on an infinite loop truncates, so normalize the finite track first, then loop the fixed bed."""
+    loudnorm on an infinite loop truncates, so normalize the finite track first, then loop the fixed bed.
+
+    MISC-1186: both passes read the AUDIO stream only. A track with embedded cover art used to carry its
+    png into music_norm.flac, and `-stream_loop -1` then duplicated that one frame forever (the pass hung
+    to the 300 s timeout). The bed is cut with atrim (not input -ss + -t), which is exact in length even
+    when mstart + dur wraps past the track end, and ends the otherwise infinite stream."""
     norm = tmp / "music_norm.flac"
     subprocess.run(["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-i", str(music),
+                    "-map", "0:a:0", "-vn",
                     "-af", f"loudnorm=I={_num(_MUSIC_LUFS)}:TP=-2:LRA=11", "-ar", "48000", "-ac", "2",
                     str(norm)], check=True, timeout=_AUDIO_PASS_WALL_S)
     bed = tmp / "music_bed.flac"
     subprocess.run(["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-stream_loop", "-1",
-                    "-ss", _num(mstart), "-i", str(norm), "-t", _num(dur), "-ar", "48000", "-ac", "2",
-                    str(bed)], check=True, timeout=_AUDIO_PASS_WALL_S)
+                    "-i", str(norm), "-map", "0:a:0",
+                    "-af", f"atrim=start={_num(mstart)}:duration={_num(dur)},asetpts=PTS-STARTPTS",
+                    "-ar", "48000", "-ac", "2", str(bed)], check=True, timeout=_AUDIO_PASS_WALL_S)
     return bed
 
 
