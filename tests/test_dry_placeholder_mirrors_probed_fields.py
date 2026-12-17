@@ -24,6 +24,8 @@ _PARAMS: dict[str, dict[str, Any]] = {
     "cut.apply": {"keep": [[0.0, 1.0], [1.5, 2.5]], "fps_grid": "30000/1001", "max_h": 180},
     "camera.apply": {"keyframes": [{"t": 0, "rect": [0, 0, 1, 1]}], "interp": "linear",
                      "out_w": 320, "out_h": 180, "encode_profile": "preview"},
+    "edit.concat": {"clips": [{"width": 640, "height": 360, "duration_s": 1.5, "has_audio": True}],
+                    "width": 320, "height": 180, "fps": 25, "lufs": -16.0},
     "edit.splice": {"spans": [[0.5, 1.0]]},
     "edit.weld": {"master_lufs": -14.0, "master_tp": -1.0},
     "media.cut_proxy": {"max_h": 180},

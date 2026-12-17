@@ -1,0 +1,55 @@
+{
+  "op": "edit.concat",
+  "version": 1,
+  "summary": "Glue up to ten clips, bound in their final order, into ONE video on a common canvas, frame rate and loudness in a single encode — the multi-clip upload MECHANIC, not the ordering DECISION.",
+  "needs": ["video_encode"],
+  "judgement": false,
+  "parity": {
+    "mode": "bit_exact",
+    "note": "Deterministic for a fixed ffmpeg build: the per-clip scale/crop (or blur-fit for a horizontal clip), fps, loudnorm, silence-fill, fades and the concat are a pure function of the params, and libx264 at a pinned preset/crf over identical input bytes emits identical output bytes. The engine's parity test pins the filtergraph string and renders twice on synthetic clips comparing sha256. WHICH clips are kept and in WHAT order is the director's decision on the brain: it arrives as the binding (clip_00 is the first kept clip) and each clip's measured facts arrive as params; nothing here chooses."
+  },
+  "inputs": [
+    {"id": "clip_00", "kind": "video"},
+    {"id": "clip_01", "kind": "video", "optional": true},
+    {"id": "clip_02", "kind": "video", "optional": true},
+    {"id": "clip_03", "kind": "video", "optional": true},
+    {"id": "clip_04", "kind": "video", "optional": true},
+    {"id": "clip_05", "kind": "video", "optional": true},
+    {"id": "clip_06", "kind": "video", "optional": true},
+    {"id": "clip_07", "kind": "video", "optional": true},
+    {"id": "clip_08", "kind": "video", "optional": true},
+    {"id": "clip_09", "kind": "video", "optional": true}
+  ],
+  "outputs": [
+    {"id": "dst", "kind": "video", "durable": true}
+  ],
+  "params": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["clips", "width", "height", "fps", "lufs"],
+    "properties": {
+      "clips": {
+        "type": "array",
+        "minItems": 1,
+        "maxItems": 10,
+        "description": "One entry per BOUND port, in port order (clips[0] describes clip_00). Measured on the brain from each clip's probe: the DISPLAYED dims (rotation applied), the duration the clip contributes, and whether it carries an audio stream. Facts, never a rule.",
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["width", "height", "duration_s", "has_audio"],
+          "properties": {
+            "width": {"type": "integer", "minimum": 2, "maximum": 8192},
+            "height": {"type": "integer", "minimum": 2, "maximum": 8192},
+            "duration_s": {"type": "number", "exclusiveMinimum": 0, "maximum": 600},
+            "has_audio": {"type": "boolean"}
+          }
+        }
+      },
+      "width": {"type": "integer", "minimum": 2, "maximum": 4096, "multipleOf": 2, "description": "Output canvas width."},
+      "height": {"type": "integer", "minimum": 2, "maximum": 4096, "multipleOf": 2, "description": "Output canvas height."},
+      "fps": {"type": "integer", "minimum": 1, "maximum": 120, "description": "Output constant frame rate."},
+      "lufs": {"type": "integer", "minimum": -40, "maximum": -5, "description": "Per-clip loudnorm integrated target, so clips shot at different levels join at one level."}
+    }
+  },
+  "handler": "montyops.edit_concat:run"
+}

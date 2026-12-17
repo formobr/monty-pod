@@ -60,6 +60,7 @@ _CLASSIFICATION: dict[str, tuple[str, str]] = {
     "camera.apply": (STUB, "GPU (libplacebo) crop-trajectory render to pixels"),
     "cut.apply": (STUB, "per-segment trim/atempo render + concat + crossfade encode"),
     "edit.splice": (STUB, "trim+concat re-encode"),
+    "edit.concat": (STUB, "multi-clip canvas normalise + loudnorm + concat re-encode"),
     "edit.weld": (STUB, "film-burn transition composite + encode"),
     "media.cut_proxy": (STUB, "proxy encode"),
     "media.filmstrip": (STUB, "frame sampling + hstack composite image encode"),
@@ -306,6 +307,9 @@ _VIDEO_SHAPE: dict[str, Shape] = {
     "camera.apply": Shape("param:out_w", "param:out_h", "source", "baked", "source"),
     # edit.splice: trim+concat re-encode of the baked video — geometry and clock untouched.
     "edit.splice": _ALL_SOURCE,
+    # edit.concat: every clip is fit onto the one width x height canvas (`setsar=1`), resampled to CFR `fps`,
+    # rotation baked by the decoder.
+    "edit.concat": Shape("param:width", "param:height", "square", "baked", "param:fps"),
     # edit.weld: the cold-open is welded onto the FRONT of the finished `main` master; the output is the
     # master's picture.
     "edit.weld": Shape("source", "source", "source", "baked", "source", source_port="main"),
@@ -596,8 +600,12 @@ def _synth_range_filmstrip_receipt(params: dict[str, Any], _inputs: dict[str, Pa
 # A video placeholder whose op REPORTS its own length lasts exactly that long (MISC-756: the cut.apply
 # placeholder ran the source's full length while its rdurs summed to the cut, so a dry replay probed a length
 # the live run never recorded). Every other op's video placeholder keeps its branch's own length.
-_VIDEO_DUR: dict[str, Callable[[dict[str, Any]], float]] = {
+_VIDEO_DUR: dict[str, Callable[[dict[str, Any]], float | None]] = {
     "cut.apply": lambda params: sum(_synth_cut_apply_durs(params, {})["rdurs"]),
+    # edit.concat: the glued clips back to back, each at its own declared length (`-t` = their sum)
+    # (no clips in params = the generic rule, like an op with no duration row)
+    "edit.concat": lambda params: (sum(float(c["duration_s"]) for c in params["clips"])
+                                   if params.get("clips") else None),
 }
 
 
